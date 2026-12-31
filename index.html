@@ -9,13 +9,13 @@ h1{background:linear-gradient(105deg,#ff86c8,#ed58cd 40%,#9968ff 85%);background
 <main><article><h2><span>01</span>Nucleotide FASTA</h2>
 <label id="drop"><input type="file" id="file" aria-label="Choose nucleotide FASTA"><svg width="38" height="38" fill="none" stroke="#ff73c0" stroke-width="2.4" viewBox="0 0 40 40"><path d="M20 26V5M11 14L20 5 29 14M5 24V34H35V24"/></svg><strong id="filename">Choose a file or drop it here</strong><small>DNA or RNA · Single or multi-FASTA</small></label>
 <button id="example">Use example FASTA</button><p><small>All sequences stay in your browser.</small></p></article>
-<article><h2><span>02</span>Start codons</h2><p>AUG is always included. Select any additional starts.</p>
+<article><h2><span>02</span>Start codons</h2><p>AUG is always included. Select any additional non-canonical ORF starts.</p>
 <div class="grid"><label><input type="checkbox" checked disabled> AUG <small>ATG</small></label><label><input type="checkbox" value="CTG"> CUG <small>CTG</small></label><label><input type="checkbox" value="GTG"> GUG <small>GTG</small></label><label><input type="checkbox" value="ACG"> ACG <small>ACG</small></label></div>
 <small>Frames +1, +2, +3 &nbsp; · &nbsp; Stops UAA, UAG, UGA</small></article></main>
 <button id="run">Find complete ORFs &nbsp; →</button><div role="status" id="msg"></div><aside hidden id="results"></aside>
 <details id="methods"><summary>Methods and output files</summary>
 <p>Every selected start is paired with its first in-frame stop in the same record. Nested and overlapping ORFs are retained. There is no minimum length. Incomplete ORFs are omitted. Ambiguous IUPAC bases interrupt the search in the affected frame.</p>
-<p>Both downloads contain the same peptide FASTA records for all selected starts. The standard genetic code is used with initiator methionine at each start. Stop codons are omitted. Headers include the source ID, record number, reading frame, ORF number and peptide length. Predictions require experimental validation.</p></details>
+<p>Download all peptides together or separately by start codon. Each .pep file contains amino acid sequences in FASTA format. The standard genetic code is used with initiator methionine at each start. Stop codons are omitted. Headers include the source ID, record number, reading frame, ORF number and peptide length. Predictions require experimental validation.</p></details>
 <footer>Dr. Rogerio Margis · UFRGS<a href="https://github.com/MargisR/lncRNApep">Source on GitHub ↗</a></footer>
 <script>
 function scan(text,starts){
@@ -55,21 +55,26 @@ boxes.forEach(b=>b.onchange=clearResults);
 run.onclick=()=>{
  clearResults();if(!file){msg.textContent='Choose a FASTA file first.';return}
  run.disabled=true;msg.textContent='Scanning three forward frames…';
- let url=URL.createObjectURL(new Blob([scan.toString(),'\nonmessage=async({data})=>{try{let r=scan(await data.file.text(),data.starts);r.output=new Blob(r.groups.map(g=>new Blob(g.pep)),{type:"text/plain"});for(let g of r.groups)delete g.pep;postMessage(r)}catch(e){postMessage({error:e.message})}}'],{type:'text/javascript'}));
+ let url=URL.createObjectURL(new Blob([scan.toString(),'\nonmessage=async({data})=>{try{let r=scan(await data.file.text(),data.starts);for(let g of r.groups)g.pep=new Blob(g.pep,{type:"text/plain"});postMessage(r)}catch(e){postMessage({error:e.message})}}'],{type:'text/javascript'}));
  worker=new Worker(url);URL.revokeObjectURL(url);
  worker.onerror=()=>{clearResults();msg.textContent='Analysis failed. Try a smaller FASTA file.'};
  worker.onmessage=({data})=>{
  worker.terminate();run.disabled=false;if(data.error){msg.textContent=data.error;return}
  msg.textContent=data.records+' FASTA records · '+data.groups.reduce((n,g)=>n+g.n,0)+' complete ORFs';
  out.hidden=false;out.innerHTML='<h2>Peptide downloads</h2>';
- const counts=document.createElement('p');counts.textContent=data.groups.map(g=>g.start.replace('T','U')+' · '+g.n).join('   /   ');out.append(counts);
- if(!data.output.size){out.append('No complete ORFs found.');return}
- const row=document.createElement('div');row.className='row';out.append(row);
- const url=URL.createObjectURL(data.output);urls.push(url);
- for(const name of ['lncORFs.fasta','lncORFs.pep']){
- let a=document.createElement('a');a.href=url;a.download=name;a.textContent='↓ '+name;a.className='download';row.append(a)
+ function addDownload(label,blob,name){
+ const row=document.createElement('div');row.className='row';
+ const title=document.createElement('strong');title.textContent=label;row.append(title);out.append(row);
+ if(!blob.size){row.append('No complete ORFs');return}
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);urls.push(a.href);
+ a.download=name;a.textContent='↓ '+name;a.className='download';row.append(a)
  }
- out.append('Both files contain the same amino acid sequences in FASTA format.');
+ const all=new Blob(data.groups.map(g=>g.pep),{type:'text/plain'});
+ addDownload('All selected starts',all,'lncORFs.pep');
+ if(data.groups.length>1)for(const g of data.groups){
+ const codon=g.start.replace('T','U');
+ addDownload(codon+' · '+g.n+(g.n===1?' peptide':' peptides'),g.pep,'lncORFs_'+codon+'.pep')
+ }
  };
  worker.postMessage({file,starts:['ATG',...boxes.filter(b=>b.checked).map(b=>b.value)]})
 };
