@@ -15,13 +15,13 @@ h1{background:linear-gradient(105deg,#ff86c8,#ed58cd 40%,#9968ff 85%);background
 <button id="run">Find complete ORFs &nbsp; →</button><div role="status" id="msg"></div><aside hidden id="results"></aside>
 <details id="methods"><summary>Methods and output files</summary>
 <p>Every selected start is paired with its first in-frame stop in the same record. Nested and overlapping ORFs are retained. There is no minimum length. Incomplete ORFs are omitted. Ambiguous IUPAC bases interrupt the search in the affected frame.</p>
-<p>ORF FASTA preserves DNA or RNA and includes the stop. Header coordinates are 1-based and inclusive. Each start has its own file. Optional peptide FASTA uses the standard genetic code, assumes initiator methionine for every start and omits the stop. Predictions require experimental validation.</p></details>
+<p>Both downloads contain the same peptide FASTA records for all selected starts. The standard genetic code is used with initiator methionine at each start. Stop codons are omitted. Headers include the source ID, record number, reading frame, ORF number and peptide length. Predictions require experimental validation.</p></details>
 <footer>Dr. Rogerio Margis · UFRGS<a href="https://github.com/MargisR/lncRNApep">Source on GitHub ↗</a></footer>
 <script>
 function scan(text,starts){
  const bases='TCAG',code='FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG',aa={};
  for(let a of bases)for(let b of bases)for(let c of bases)aa[a+b+c]=code[Object.keys(aa).length];
- let records=0,total=0,groups=starts.map(start=>({start,nt:[],pep:[],n:0})),by=new Map(groups.map(g=>[g.start,g]));
+ let records=0,total=0,serial=0,groups=starts.map(start=>({start,pep:[],n:0})),by=new Map(groups.map(g=>[g.start,g]));
  if(!text.trimStart().startsWith('>'))throw Error('Expected a FASTA header beginning with >.');
  for(let block of text.trimStart().replace(/\r\n?/g,'\n').split(/^>/m).slice(1)){
  let [head,...lines]=block.split('\n'),s=lines.join('').replace(/\s/g,'').toUpperCase(),id=head.trim().split(/\s/)[0];records++;
@@ -34,11 +34,11 @@ function scan(text,starts){
  if(!aa[triplet])pending=[];
  else if(aa[triplet]==='*'){
  for(let j of pending){
- let g=by.get(dna.slice(j,j+3)),nt=s.slice(j,i+3),pep='M';
+ let g=by.get(dna.slice(j,j+3)),pep='M';
  for(let k=j+3;k<i;k+=3)pep+=aa[dna.slice(k,k+3)];
- if((total+=nt.length)>50000000)throw Error('Output exceeds 50 million nucleotides. Split the input into smaller files.');
- let h='>'+id+'|record='+records+'|frame=+'+(frame+1)+'|nt='+(j+1)+'-'+(i+3)+'|start='+nt.slice(0,3)+'|stop='+nt.slice(-3)+'\n';
- g.nt.push(h+nt+'\n');g.pep.push(h+pep+'\n');g.n++;
+ if((total+=pep.length)>50000000)throw Error('Output exceeds 50 million amino acids. Split the input into smaller files.');
+ let h='>'+id+'|record='+records+'|frame=+'+(frame+1)+'|orf='+(++serial)+'|aa='+pep.length+'\n';
+ g.pep.push(h+pep+'\n');g.n++;
  }pending=[];
  }else if(by.has(triplet))pending.push(i)
  }
@@ -55,19 +55,22 @@ boxes.forEach(b=>b.onchange=clearResults);
 run.onclick=()=>{
  clearResults();if(!file){msg.textContent='Choose a FASTA file first.';return}
  run.disabled=true;msg.textContent='Scanning three forward frames…';
- let url=URL.createObjectURL(new Blob([scan.toString(),'\nonmessage=async({data})=>{try{let r=scan(await data.file.text(),data.starts);for(let g of r.groups)for(let k of ["nt","pep"])g[k]=new Blob(g[k],{type:"text/plain"});postMessage(r)}catch(e){postMessage({error:e.message})}}'],{type:'text/javascript'}));
+ let url=URL.createObjectURL(new Blob([scan.toString(),'\nonmessage=async({data})=>{try{let r=scan(await data.file.text(),data.starts);r.output=new Blob(r.groups.map(g=>new Blob(g.pep)),{type:"text/plain"});for(let g of r.groups)delete g.pep;postMessage(r)}catch(e){postMessage({error:e.message})}}'],{type:'text/javascript'}));
  worker=new Worker(url);URL.revokeObjectURL(url);
  worker.onerror=()=>{clearResults();msg.textContent='Analysis failed. Try a smaller FASTA file.'};
  worker.onmessage=({data})=>{
  worker.terminate();run.disabled=false;if(data.error){msg.textContent=data.error;return}
  msg.textContent=data.records+' FASTA records · '+data.groups.reduce((n,g)=>n+g.n,0)+' complete ORFs';
- out.hidden=false;out.innerHTML='<h2>FASTA downloads</h2>';
- for(let g of data.groups){
- let codon=g.start.replace('T','U'),base='lncRNApep'+(codon==='AUG'?'':codon.toLowerCase()),row=document.createElement('div');row.className='row';
- row.innerHTML='<strong>'+codon+' · '+g.n+' ORFs</strong>';out.append(row);
- if(!g.n){row.append('No complete ORFs');continue}
- for(let k of ['nt','pep']){let a=document.createElement('a');a.href=URL.createObjectURL(g[k]);urls.push(a.href);a.download=base+(k==='pep'?'_peptides':'')+'.fasta';a.textContent='↓ '+(k==='nt'?a.download:'Peptides');if(k==='nt')a.className='download';row.append(a)}
- }};
+ out.hidden=false;out.innerHTML='<h2>Peptide downloads</h2>';
+ const counts=document.createElement('p');counts.textContent=data.groups.map(g=>g.start.replace('T','U')+' · '+g.n).join('   /   ');out.append(counts);
+ if(!data.output.size){out.append('No complete ORFs found.');return}
+ const row=document.createElement('div');row.className='row';out.append(row);
+ const url=URL.createObjectURL(data.output);urls.push(url);
+ for(const name of ['lncORFs.fasta','lncORFs.pep']){
+ let a=document.createElement('a');a.href=url;a.download=name;a.textContent='↓ '+name;a.className='download';row.append(a)
+ }
+ out.append('Both files contain the same amino acid sequences in FASTA format.');
+ };
  worker.postMessage({file,starts:['ATG',...boxes.filter(b=>b.checked).map(b=>b.value)]})
 };
 $('methods').ontoggle=()=>{};document.querySelector('header a:last-child').onclick=()=>$('methods').open=true;
