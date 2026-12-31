@@ -15,35 +15,62 @@ h1{background:linear-gradient(105deg,#ff86c8,#ed58cd 40%,#9968ff 85%);background
 <button id="run">Find complete ORFs &nbsp; →</button><div role="status" id="msg"></div><aside hidden id="results"></aside>
 <details id="methods"><summary>Methods and output files</summary>
 <p>Every selected start is paired with its first in-frame stop in the same record. Nested and overlapping ORFs are retained. There is no minimum length. Incomplete ORFs are omitted. Ambiguous IUPAC bases interrupt the search in the affected frame.</p>
-<p>Download all peptides together or separately by start codon. Each .pep file contains amino acid sequences in FASTA format. The standard genetic code is used with initiator methionine at each start. Stop codons are omitted. Headers include the source ID, record number, reading frame, ORF number and peptide length. Predictions require experimental validation.</p></details>
+<p>Download a separate peptide file for each start codon or all results together. Files are read in chunks with no preset amino acid limit. Capacity depends on browser memory, temporary storage and individual record size. Each .pep file contains amino acid sequences in FASTA format. The standard genetic code is used with initiator methionine at each start. Stop codons are omitted. Headers include the source ID, record number, reading frame, ORF number and peptide length. Predictions require experimental validation.</p></details>
 <footer>Dr. Rogerio Margis · UFRGS<a href="https://github.com/MargisR/lncRNApep">Source on GitHub ↗</a></footer>
 <script>
-function scan(text,starts){
+async function scan(file,starts,progress=()=>{}){
  const bases='TCAG',code='FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG',aa={};
  for(let a of bases)for(let b of bases)for(let c of bases)aa[a+b+c]=code[Object.keys(aa).length];
- let records=0,total=0,serial=0,groups=starts.map(start=>({start,pep:[],n:0})),by=new Map(groups.map(g=>[g.start,g]));
- if(!text.trimStart().startsWith('>'))throw Error('Expected a FASTA header beginning with >.');
- for(let block of text.trimStart().replace(/\r\n?/g,'\n').split(/^>/m).slice(1)){
- let [head,...lines]=block.split('\n'),s=lines.join('').replace(/\s/g,'').toUpperCase(),id=head.trim().split(/\s/)[0];records++;
+ let records=0,serial=0,total=0,last=0,read=0,id=null,lines=[];
+ const groups=starts.map(start=>({start,n:0,parts:[],buf:''})),by=new Map(groups.map(g=>[g.start,g]));
+ function flush(g){if(g.buf){g.parts.push(new Blob([g.buf]));g.buf=''}}
+ function report(){let now=performance.now();if(now-last>250){progress({progress:true,records,serial,total,percent:Math.min(99,Math.floor(100*read/file.size))});last=now}}
+ function record(){
+ if(id===null)return;
+ records++;
+ let s=lines.join('');lines=[];
  if(!id||!s||/[^ACTGURYSWKMBDHVN]/.test(s)||s.includes('U')&&s.includes('T'))throw Error('Check record '+records+' for a missing ID, empty sequence, invalid bases or mixed T and U.');
- let dna=s.replaceAll('U','T');
+ const dna=s.replaceAll('U','T');
  for(let frame=0;frame<3;frame++){
- let pending=[];
+ let first=-1;
  for(let i=frame;i+2<dna.length;i+=3){
- let triplet=dna.slice(i,i+3);
- if(!aa[triplet])pending=[];
- else if(aa[triplet]==='*'){
- for(let j of pending){
- let g=by.get(dna.slice(j,j+3)),pep='M';
- for(let k=j+3;k<i;k+=3)pep+=aa[dna.slice(k,k+3)];
- if((total+=pep.length)>50000000)throw Error('Output exceeds 50 million amino acids. Split the input into smaller files.');
- let h='>'+id+'|record='+records+'|frame=+'+(frame+1)+'|orf='+(++serial)+'|aa='+pep.length+'\n';
- g.pep.push(h+pep+'\n');g.n++;
- }pending=[];
- }else if(by.has(triplet))pending.push(i)
+ const triplet=dna.slice(i,i+3),res=aa[triplet];
+ if(!res){first=-1;continue}
+ if(res!=='*'){if(first<0&&by.has(triplet))first=i;continue}
+ if(first<0)continue;
+ const letters=new Uint8Array((i-first)/3);
+ for(let k=first;k<i;k+=3)letters[(k-first)/3]=aa[dna.slice(k,k+3)].charCodeAt(0);
+ const translated=new TextDecoder().decode(letters);
+ for(let j=first;j<i;j+=3){
+ const g=by.get(dna.slice(j,j+3));if(!g)continue;
+ const length=(i-j)/3;
+ g.buf+='>'+id+'|record='+records+'|frame=+'+(frame+1)+'|orf='+(++serial)+'|aa='+length+'\nM';
+ for(let pos=(j-first)/3+1;pos<translated.length;pos+=262144){
+ g.buf+=translated.slice(pos,pos+262144);
+ if(g.buf.length>=1048576){flush(g);report()}
  }
- }}
- return {groups,records}
+ g.buf+='\n';g.n++;total+=length;
+ if(g.buf.length>=1048576){flush(g);report()}
+ }
+ first=-1;
+ }
+ }
+ }
+ function line(raw){
+ const t=raw.trim();if(!t)return;
+ if(t.startsWith('>')){record();id=t.slice(1).trim().split(/\s/)[0]}
+ else if(id===null)throw Error('Expected a FASTA header beginning with >.');
+ else lines.push(t.replace(/\s/g,'').toUpperCase());
+ }
+ const decoder=new TextDecoder();let tail='';
+ for(let off=0;off<file.size;off+=1048576){
+ const chunk=await file.slice(off,off+1048576).arrayBuffer();read+=chunk.byteLength;
+ const rows=(tail+decoder.decode(chunk,{stream:true})).split(/[\r\n]/);tail=rows.pop();
+ for(const row of rows)line(row);report();
+ }
+ line(tail+decoder.decode());record();
+ if(!records)throw Error('No FASTA records found.');
+ return {records,total,groups:groups.map(g=>{flush(g);return {start:g.start,n:g.n,pep:new Blob(g.parts,{type:'text/plain'})}})}
 }
 const $=id=>document.getElementById(id),run=$('run'),out=$('results'),msg=$('msg'),boxes=[...document.querySelectorAll('.grid input:not(:disabled)')];
 let file,worker,urls=[];
@@ -55,12 +82,13 @@ boxes.forEach(b=>b.onchange=clearResults);
 run.onclick=()=>{
  clearResults();if(!file){msg.textContent='Choose a FASTA file first.';return}
  run.disabled=true;msg.textContent='Scanning three forward frames…';
- let url=URL.createObjectURL(new Blob([scan.toString(),'\nonmessage=async({data})=>{try{let r=scan(await data.file.text(),data.starts);for(let g of r.groups)g.pep=new Blob(g.pep,{type:"text/plain"});postMessage(r)}catch(e){postMessage({error:e.message})}}'],{type:'text/javascript'}));
+ let url=URL.createObjectURL(new Blob([scan.toString(),'\nonmessage=async({data})=>{try{let r=await scan(data.file,data.starts,x=>postMessage(x));postMessage(r)}catch(e){postMessage({error:e.message})}}'],{type:'text/javascript'}));
  worker=new Worker(url);URL.revokeObjectURL(url);
- worker.onerror=()=>{clearResults();msg.textContent='Analysis failed. Try a smaller FASTA file.'};
+ worker.onerror=()=>{clearResults();msg.textContent='Analysis interrupted. Check available memory and temporary storage.'};
  worker.onmessage=({data})=>{
+ if(data.progress){msg.textContent=data.percent+'% read · '+data.records.toLocaleString()+' records · '+data.serial.toLocaleString()+' ORFs · '+data.total.toLocaleString()+' amino acids';return}
  worker.terminate();run.disabled=false;if(data.error){msg.textContent=data.error;return}
- msg.textContent=data.records+' FASTA records · '+data.groups.reduce((n,g)=>n+g.n,0)+' complete ORFs';
+ msg.textContent=data.records+' FASTA records · '+data.groups.reduce((n,g)=>n+g.n,0)+' complete ORFs · '+data.total.toLocaleString()+' amino acids';
  out.hidden=false;out.innerHTML='<h2>Peptide downloads</h2>';
  function addDownload(label,blob,name){
  const row=document.createElement('div');row.className='row';
@@ -71,9 +99,9 @@ run.onclick=()=>{
  }
  const all=new Blob(data.groups.map(g=>g.pep),{type:'text/plain'});
  addDownload('All selected starts',all,'lncORFs.pep');
- if(data.groups.length>1)for(const g of data.groups){
+ for(const g of data.groups){
  const codon=g.start.replace('T','U');
- addDownload(codon+' · '+g.n+(g.n===1?' peptide':' peptides'),g.pep,'lncORFs_'+codon+'.pep')
+ addDownload(codon+(codon==='AUG'?' · Canonical':' · Non-canonical')+' · '+g.n+(g.n===1?' peptide':' peptides'),g.pep,'lncRNApep_'+codon+'.pep')
  }
  };
  worker.postMessage({file,starts:['ATG',...boxes.filter(b=>b.checked).map(b=>b.value)]})
