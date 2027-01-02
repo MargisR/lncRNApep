@@ -15,7 +15,7 @@ h1{background:linear-gradient(105deg,#ff86c8,#ed58cd 40%,#9968ff 85%);background
 <button id="run">Find complete ORFs &nbsp; →</button><div role="status" id="msg"></div><aside hidden id="results"></aside>
 <details id="methods"><summary>Methods and output files</summary>
 <p>Every selected start is paired with its first in-frame stop in the same record. Nested and overlapping ORFs are retained. There is no minimum length. Incomplete ORFs are omitted. Ambiguous IUPAC bases interrupt the search in the affected frame.</p>
-<p>Download a separate peptide file for each start codon or all results together. Files are read in chunks with no preset amino acid limit. Capacity depends on browser memory, temporary storage and individual record size. Each .pep file contains amino acid sequences in FASTA format. The standard genetic code is used with initiator methionine at each start. Stop codons are omitted. Headers include the source ID, record number, reading frame, ORF number and peptide length. Predictions require experimental validation.</p></details>
+<p>Download a separate peptide file for each start codon or all results together. Upload one FASTA, including long unwrapped sequences. The reader processes 1 MiB chunks automatically, with no preset nucleotide or peptide output limit. Capacity depends on browser memory, temporary storage and individual record size. Each .pep file contains amino acid sequences in FASTA format. The standard genetic code is used with initiator methionine at each start. Stop codons are omitted. Headers include the source ID, record number, reading frame, ORF number and peptide length. Predictions require experimental validation.</p></details>
 <footer>Dr. Rogerio Margis · UFRGS<a href="https://github.com/MargisR/lncRNApep">Source on GitHub ↗</a></footer>
 <script>
 async function scan(file,starts,progress=()=>{}){
@@ -30,7 +30,7 @@ async function scan(file,starts,progress=()=>{}){
  records++;
  let s=lines.join('');lines=[];
  if(!id||!s||/[^ACTGURYSWKMBDHVN]/.test(s)||s.includes('U')&&s.includes('T'))throw Error('Check record '+records+' for a missing ID, empty sequence, invalid bases or mixed T and U.');
- const dna=s.replaceAll('U','T');
+ const dna=s.includes('U')?s.replaceAll('U','T'):s;s='';
  for(let frame=0;frame<3;frame++){
  let first=-1;
  for(let i=frame;i+2<dna.length;i+=3){
@@ -62,13 +62,22 @@ async function scan(file,starts,progress=()=>{}){
  else if(id===null)throw Error('Expected a FASTA header beginning with >.');
  else lines.push(t.replace(/\s/g,'').toUpperCase());
  }
- const decoder=new TextDecoder();let tail='';
+ const decoder=new TextDecoder();let tail='',continuation=false;
+ function consume(t,complete){
+ if(continuation){
+ const bases=t.replace(/\s/g,'').toUpperCase();
+ if(bases)lines.push(bases);
+ }else if(!complete&&t.trimStart().startsWith('>')){tail=t;return}
+ else if(t.trim()){line(t);continuation=!complete}
+ if(complete)continuation=false;
+ }
  for(let off=0;off<file.size;off+=1048576){
  const chunk=await file.slice(off,off+1048576).arrayBuffer();read+=chunk.byteLength;
- const rows=(tail+decoder.decode(chunk,{stream:true})).split(/[\r\n]/);tail=rows.pop();
- for(const row of rows)line(row);report();
+ const rows=(tail+decoder.decode(chunk,{stream:true})).split(/[\r\n]/);tail='';
+ for(let i=0;i<rows.length;i++)consume(rows[i],i<rows.length-1);
+ report();
  }
- line(tail+decoder.decode());record();
+ consume(tail+decoder.decode(),true);record();
  if(!records)throw Error('No FASTA records found.');
  return {records,total,groups:groups.map(g=>{flush(g);return {start:g.start,n:g.n,pep:new Blob(g.parts,{type:'text/plain'})}})}
 }
